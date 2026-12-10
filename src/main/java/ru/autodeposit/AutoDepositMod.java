@@ -4,8 +4,12 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.util.InputUtil;
 import net.minecraft.text.Text;
 import net.minecraft.util.hit.BlockHitResult;
+import org.lwjgl.glfw.GLFW;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -15,9 +19,20 @@ public class AutoDepositMod implements ClientModInitializer {
     public static boolean enabled = true;
     public static int chestX, chestY, chestZ;
     public static boolean hasChest = false;
+    
+    // Кнопка для паузы автофарма (по умолчанию не назначена)
+    public static KeyBinding autofarmToggleKey;
 
     @Override
     public void onInitializeClient() {
+        // Регистрируем клавишу для управления автофармом
+        autofarmToggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.autodeposit.autofarm_toggle",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_UNKNOWN, // По умолчанию не назначена
+                "category.autodeposit"
+        ));
+
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
             dispatcher.register(ClientCommandManager.literal("autodeposit")
                 .then(ClientCommandManager.literal("toggle").executes(context -> {
@@ -34,7 +49,7 @@ public class AutoDepositMod implements ClientModInitializer {
                         hasChest = true;
                         context.getSource().sendFeedback(Text.literal("Сундук отмечен: " + chestX + ", " + chestY + ", " + chestZ));
                     } else {
-                        context.getSource().sendFeedback(Text.literal("§cПосмотри на сундук, чтобы отметить его!"));
+                        context.getSource().sendFeedback(Text.literal("§cПосмотри на сундук!"));
                     }
                     return 1;
                 }))
@@ -53,6 +68,11 @@ public class AutoDepositMod implements ClientModInitializer {
                         })
                     )
                 )
+                .then(ClientCommandManager.literal("reset").executes(context -> {
+                    DepositManager.forceReset();
+                    context.getSource().sendFeedback(Text.literal("§aAutoDeposit: Цикл сброшен!"));
+                    return 1;
+                }))
             );
         });
 
