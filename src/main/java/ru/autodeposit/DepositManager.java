@@ -27,136 +27,200 @@ public class DepositManager {
     private static int openDelay = 0;
     private static int openTimeout = 0;
     private static int depositDelay = 0; 
+    
+    // Защита от зацикливания
+    private static int stallTicks = 0;
+    private static int lastItemCount = 0;
+    private static int idleCooldown = 0;
 
     public static void onTick(MinecraftClient mc) {
-        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+        if (mc.player == null || mc.world == null || mc.interactionManager == null) {
+            resetState();
+            return;
+        }
+        
+        if (idleCooldown > 0) idleCooldown--;
 
-        switch (state) {
-            case IDLE:
-                if (isInventoryFull(mc)) {
-                    if (!AutoDepositMod.hasChest) return;
-                    
-                    startPos = mc.player.getBlockPos();
-                    BlockPos center = new BlockPos(AutoDepositMod.chestX, AutoDepositMod.chestY, AutoDepositMod.chestZ);
-                    
-                    targetChests = scanForContainers(mc, center, 4);
-                    targetChests.sort((a, b) -> Double.compare(mc.player.getBlockPos().getSquaredDistance(a), mc.player.getBlockPos().getSquaredDistance(b)));
+        try {
+            switch (state) {
+                case IDLE:
+                    if (idleCooldown > 0) return;
+                    if (isInventoryFull(mc)) {
+                        if (!AutoDepositMod.hasChest) {
+                            mc.player.sendMessage(net.minecraft.text.Text.literal("§cСундук не отмечен! /autodeposit setchest"), true);
+                            idleCooldown = 200;
+                            return;
+                        }
+                        
+                        startPos = mc.player.getBlockPos();
+                        BlockPos center = new BlockPos(AutoDepositMod.chestX, AutoDepositMod.chestY, AutoDepositMod.chestZ);
+                        
+                        targetChests = scanForContainers(mc, center, 4);
+                        targetChests.sort((a, b) -> Double.compare(mc.player.getBlockPos().getSquaredDistance(a), mc.player.getBlockPos().getSquaredDistance(b)));
 
+                        if (targetChests.isEmpty()) {
+                            mc.player.sendMessage(net.minecraft.text.Text.literal("§cСундуков нет в радиусе 4 блоков!"), true);
+                            idleCooldown = 200;
+                            return;
+                        }
+
+                        currentChestIndex = 0;
+                        goToChest(currentChestIndex);
+                        state = State.GO_TO_CHEST;
+                    }
+                    break;
+
+                case GO_TO_CHEST:
                     if (targetChests.isEmpty()) {
-                        mc.player.sendMessage(net.minecraft.text.Text.literal("§cСундуков нет в радиусе 4 блоков!"), true);
+                        state = State.GO_BACK;
                         return;
                     }
-
-                    currentChestIndex = 0;
-                    goToChest(currentChestIndex);
-                    state = State.GO_TO_CHEST;
-                }
-                break;
-
-            case GO_TO_CHEST:
-                if (targetChests.isEmpty()) {
-                    state = State.GO_BACK;
-                    return;
-                }
-                BlockPos chestPos = targetChests.get(currentChestIndex);
-                
-                if (mc.player.getBlockPos().getSquaredDistance(chestPos) < 12.0) {
-                    cancelBaritone();
-                    mc.options.forwardKey.setPressed(false);
-                    mc.options.jumpKey.setPressed(false);
+                    BlockPos chestPos = targetChests.get(currentChestIndex);
                     
-                    openDelay = 2; 
-                    openTimeout = 20; 
-                    state = State.OPENING_CHEST;
-                }
-                break;
-
-            case OPENING_CHEST:
-                BlockPos cPos = targetChests.get(currentChestIndex);
-                lookAt(mc, Vec3d.ofCenter(cPos)); 
-                
-                if (openDelay > 0) {
-                    openDelay--;
-                    return; 
-                }
-
-                if (mc.currentScreen == null) {
-                    if (openTimeout == 20) { 
-                        BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(cPos), Direction.UP, cPos, false);
-                        mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
-                        mc.player.swingHand(Hand.MAIN_HAND);
+                    if (mc.player.getBlockPos().getSquaredDistance(chestPos) < 12.0) {
+                        cancelBaritone();
+                        mc.options.forwardKey.setPressed(false);
+                        mc.options.jumpKey.setPressed(false);
+                        
+                        openDelay = 2; 
+                        openTimeout = 20; 
+                        state = State.OPENING_CHEST;
                     }
-                    
-                    openTimeout--;
-                    
-                    if (openTimeout <= 0) {
-                        skipToNextChest(mc);
-                    }
-                } else {
-                    depositDelay = 0; 
-                    state = State.DEPOSITING;
-                }
-                break;
+                    break;
 
-            case DEPOSITING:
-                if (mc.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?> screen) {
+                case OPENING_CHEST:
+                    BlockPos cPos = targetChests.get(currentChestIndex);
+                    lookAt(mc, Vec3d.ofCenter(cPos)); 
                     
-                    if (depositDelay > 0) {
-                        depositDelay--;
-                        return;
+                    if (openDelay > 0) {
+                        openDelay--;
+                        return; 
                     }
 
-                    int slotToDeposit = -1;
-                    for (int i = 0; i < 36; i++) {
-                        if (!AutoDepositMod.favoriteSlots.contains(i)) {
-                            ItemStack stack = mc.player.getInventory().getStack(i);
-                            if (!stack.isEmpty()) {
-                                slotToDeposit = i;
-                                break;
+                    if (mc.currentScreen == null) {
+                        if (openTimeout == 20) { 
+                            BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(cPos), Direction.UP, cPos, false);
+                            mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
+                            mc.player.swingHand(Hand.MAIN_HAND);
+                        }
+                        
+                        openTimeout--;
+                        
+                        if (openTimeout <= 0) {
+                            skipToNextChest(mc);
+                        }
+                    } else {
+                        depositDelay = 0; 
+                        lastItemCount = countDepositable(mc); // Запоминаем, сколько было вещей
+                        stallTicks = 0;
+                        state = State.DEPOSITING;
+                    }
+                    break;
+
+                case DEPOSITING:
+                    if (mc.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?> screen) {
+                        
+                        // Проверяем прогресс: если вещей стало меньше — сбрасываем застой
+                        int currentCount = countDepositable(mc);
+                        if (currentCount < lastItemCount) {
+                            lastItemCount = currentCount;
+                            stallTicks = 0;
+                        } else if (depositDelay == 0) {
+                            stallTicks++;
+                        }
+                        
+                        // Если ничего не сдали за 1.5 сек — сундук полон
+                        if (stallTicks > 30) {
+                            mc.player.sendMessage(net.minecraft.text.Text.literal("§eСундук полон. Ищу следующий..."), true);
+                            mc.player.closeHandledScreen();
+                            skipToNextChest(mc);
+                            return;
+                        }
+                        
+                        if (depositDelay > 0) {
+                            depositDelay--;
+                            return;
+                        }
+
+                        int slotToDeposit = -1;
+                        for (int i = 0; i < 36; i++) {
+                            if (!AutoDepositMod.favoriteSlots.contains(i)) {
+                                ItemStack stack = mc.player.getInventory().getStack(i);
+                                if (!stack.isEmpty()) {
+                                    slotToDeposit = i;
+                                    break;
+                                }
                             }
                         }
-                    }
 
-                    if (slotToDeposit != -1) {
-                        // ДИНАМИЧЕСКИЙ РАСЧЕТ СЛОТОВ
-                        // Размер сундука = общее кол-во слотов - 36 (слоты игрока)
-                        int chestSize = screen.getScreenHandler().slots.size() - 36;
-                        
-                        // Если слот из хотбара (0-8), он идет после 27 слотов инвентаря
-                        // Если из основного (9-35), он идет сразу после сундука
-                        int screenSlot = slotToDeposit < 9 ? chestSize + 27 + slotToDeposit : chestSize + (slotToDeposit - 9);
-                        
-                        mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, screenSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
-                        
-                        depositDelay = 2; 
+                        if (slotToDeposit != -1) {
+                            int chestSize = screen.getScreenHandler().slots.size() - 36;
+                            int screenSlot = slotToDeposit < 9 ? chestSize + 27 + slotToDeposit : chestSize + (slotToDeposit - 9);
+                            
+                            mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, screenSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
+                            
+                            // Задержка 3 тика (150мс) — безопасно для Grim
+                            depositDelay = 3; 
+                        } else {
+                            mc.player.closeHandledScreen();
+                            if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
+                            state = State.GO_BACK;
+                        }
                     } else {
-                        mc.player.closeHandledScreen();
+                        // Экран закрылся раньше времени (например, кик)
+                        resetState();
                         if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
                         state = State.GO_BACK;
                     }
-                } else {
-                    if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
-                    state = State.GO_BACK;
-                }
-                break;
+                    break;
 
-            case GO_BACK:
-                if (startPos != null && mc.player.getBlockPos().getSquaredDistance(startPos) < 4) {
-                    cancelBaritone();
-                    state = State.IDLE;
-                    startPos = null;
-                    targetChests.clear();
-                }
-                break;
+                case GO_BACK:
+                    if (startPos != null && mc.player.getBlockPos().getSquaredDistance(startPos) < 4) {
+                        cancelBaritone();
+                        state = State.IDLE;
+                        startPos = null;
+                        targetChests.clear();
+                    }
+                    break;
+            }
+        } catch (Exception e) {
+            // Если что-то сломалось — сбрасываемся, чтобы мод не завис
+            resetState();
         }
     }
 
+    public static void resetState() {
+        state = State.IDLE;
+        startPos = null;
+        if (targetChests != null) targetChests.clear();
+        currentChestIndex = 0;
+        openDelay = 0;
+        openTimeout = 0;
+        depositDelay = 0;
+        stallTicks = 0;
+        lastItemCount = 0;
+    }
+
+    private static int countDepositable(MinecraftClient mc) {
+        int count = 0;
+        for (int i = 0; i < 36; i++) {
+            if (!AutoDepositMod.favoriteSlots.contains(i) && !mc.player.getInventory().getStack(i).isEmpty()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     private static void skipToNextChest(MinecraftClient mc) {
+        // Если есть еще сундуки — идем к следующему
         if (currentChestIndex < targetChests.size() - 1) {
             currentChestIndex++;
             goToChest(currentChestIndex);
             state = State.GO_TO_CHEST;
         } else {
+            // Все сундуки забиты! Ставим кулдаун на 10 сек, чтобы не спамить
+            mc.player.sendMessage(net.minecraft.text.Text.literal("§cВсе сундуки полны. Отдыхаю 10 секунд..."), true);
+            idleCooldown = 200; // 200 тиков = 10 сек
             if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
             state = State.GO_BACK;
         }
