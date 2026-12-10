@@ -26,7 +26,7 @@ public class DepositManager {
     // Таймеры
     private static int openDelay = 0;
     private static int openTimeout = 0;
-    private static int depositDelay = 0; // Задержка для кликов по слотам
+    private static int depositDelay = 0; 
 
     public static void onTick(MinecraftClient mc) {
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
@@ -93,7 +93,7 @@ public class DepositManager {
                         skipToNextChest(mc);
                     }
                 } else {
-                    depositDelay = 0; // Сбрасываем таймер кликов
+                    depositDelay = 0; 
                     state = State.DEPOSITING;
                 }
                 break;
@@ -101,13 +101,11 @@ public class DepositManager {
             case DEPOSITING:
                 if (mc.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?> screen) {
                     
-                    // Если еще "кликаем" - ждем
                     if (depositDelay > 0) {
                         depositDelay--;
                         return;
                     }
 
-                    // Ищем ПЕРВЫЙ слот, который НЕ в избранном и в котором есть предмет
                     int slotToDeposit = -1;
                     for (int i = 0; i < 36; i++) {
                         if (!AutoDepositMod.favoriteSlots.contains(i)) {
@@ -120,20 +118,23 @@ public class DepositManager {
                     }
 
                     if (slotToDeposit != -1) {
-                        // Кликаем только по ОДНОМУ слоту
-                        int screenSlot = slotToDeposit < 9 ? 54 + slotToDeposit : 27 + (slotToDeposit - 9);
+                        // ДИНАМИЧЕСКИЙ РАСЧЕТ СЛОТОВ
+                        // Размер сундука = общее кол-во слотов - 36 (слоты игрока)
+                        int chestSize = screen.getScreenHandler().slots.size() - 36;
+                        
+                        // Если слот из хотбара (0-8), он идет после 27 слотов инвентаря
+                        // Если из основного (9-35), он идет сразу после сундука
+                        int screenSlot = slotToDeposit < 9 ? chestSize + 27 + slotToDeposit : chestSize + (slotToDeposit - 9);
+                        
                         mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, screenSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
                         
-                        // Ставим задержку в 2 тика (100 мс), чтобы сервер не спалил флуд
                         depositDelay = 2; 
                     } else {
-                        // Если не осталось предметов для сдачи, закрываем сундук
                         mc.player.closeHandledScreen();
                         if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
                         state = State.GO_BACK;
                     }
                 } else {
-                    // Если экран внезапно закрылся (например, кто-то зашел в сундук)
                     if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
                     state = State.GO_BACK;
                 }
