@@ -31,11 +31,23 @@ public class DepositManager {
     private static int idleCooldown = 0;
     private static int backTimeout = 0;
     private static int walkTimeout = 0;
+    
+    // Для паузы автофарма
+    private static int pendingKeyRelease = 0;
+    private static boolean autofarmPaused = false;
 
     public static void onTick(MinecraftClient mc) {
         if (mc.player == null || mc.world == null || mc.interactionManager == null) {
             resetState();
             return;
+        }
+        
+        // Отпускаем кнопку через 2 тика после нажатия
+        if (pendingKeyRelease > 0) {
+            pendingKeyRelease--;
+            if (pendingKeyRelease == 0 && AutoDepositMod.autofarmToggleKey != null) {
+                AutoDepositMod.autofarmToggleKey.setPressed(false);
+            }
         }
         
         if (idleCooldown > 0) {
@@ -65,7 +77,11 @@ public class DepositManager {
                             return;
                         }
 
-                        mc.player.sendMessage(net.minecraft.text.Text.literal("§aНайдено сундуков: " + targetChests.size()), true);
+                        // ВЫКЛЮЧАЕМ АВТОФАРМ (нажимаем кнопку)
+                        pressAutofarmKey();
+                        autofarmPaused = true;
+                        
+                        mc.player.sendMessage(net.minecraft.text.Text.literal("§aНайдено сундуков: " + targetChests.size() + ". Автофарм на паузе."), true);
                         currentChestIndex = 0;
                         walkTimeout = 0;
                         goToChest(currentChestIndex);
@@ -74,6 +90,11 @@ public class DepositManager {
                     break;
 
                 case GO_TO_CHEST:
+                    // Форсируем отпускание клавиш движения, чтобы автофарм не мешал
+                    mc.options.forwardKey.setPressed(false);
+                    mc.options.jumpKey.setPressed(false);
+                    mc.options.sprintKey.setPressed(false);
+                    
                     if (targetChests.isEmpty()) {
                         state = State.GO_BACK;
                         return;
@@ -81,7 +102,7 @@ public class DepositManager {
                     BlockPos chestPos = targetChests.get(currentChestIndex);
                     
                     walkTimeout++;
-                    if (walkTimeout > 200) { // 10 секунд на ходьбу
+                    if (walkTimeout > 200) {
                         mc.player.sendMessage(net.minecraft.text.Text.literal("§cНе могу дойти до сундука. Пропускаю."), true);
                         cancelBaritone();
                         skipToNextChest(mc);
@@ -90,9 +111,6 @@ public class DepositManager {
 
                     if (mc.player.getBlockPos().getSquaredDistance(chestPos) < 12.0) {
                         cancelBaritone();
-                        mc.options.forwardKey.setPressed(false);
-                        mc.options.jumpKey.setPressed(false);
-                        
                         openDelay = 2; 
                         openTimeout = 20; 
                         walkTimeout = 0;
@@ -133,7 +151,7 @@ public class DepositManager {
                         
                         int chestSize = screen.getScreenHandler().slots.size() - 36;
                         
-                        // Мгновенная проверка: если в сундуке нет пустых слотов, он полон!
+                        // Мгновенная проверка заполненности сундука
                         boolean isChestFull = true;
                         for (int i = 0; i < chestSize; i++) {
                             if (screen.getScreenHandler().slots.get(i).getStack().isEmpty()) {
@@ -170,8 +188,9 @@ public class DepositManager {
                             mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, screenSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
                             
                             depositDelay = 3; 
-                            stallTicks = 0; // Сбрасываем застой, так как был клик
+                            stallTicks = 0;
                         } else {
+                            // ВСЁ СГРУЖЕНО - идем обратно
                             mc.player.closeHandledScreen();
                             if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
                             backTimeout = 0;
@@ -186,18 +205,37 @@ public class DepositManager {
                     break;
 
                 case GO_BACK:
+                    // Форсируем отпускание клавиш во время возврата
+                    mc.options.forwardKey.setPressed(false);
+                    mc.options.jumpKey.setPressed(false);
+                    mc.options.sprintKey.setPressed(false);
+                    
                     backTimeout++;
                     if (startPos != null && mc.player.getBlockPos().getSquaredDistance(startPos) < 4) {
                         cancelBaritone();
+                        // ВКЛЮЧАЕМ АВТОФАРМ ОБРАТНО
+                        pressAutofarmKey();
+                        autofarmPaused = false;
                         resetState();
                     } else if (backTimeout > 200) {
                         cancelBaritone();
+                        // ВКЛЮЧАЕМ АВТОФАРМ ОБРАТНО
+                        pressAutofarmKey();
+                        autofarmPaused = false;
                         resetState();
                     }
                     break;
             }
         } catch (Exception e) {
             resetState();
+        }
+    }
+    
+    // Нажимает кнопку автофарма (симулирует)
+    private static void pressAutofarmKey() {
+        if (AutoDepositMod.autofarmToggleKey != null) {
+            AutoDepositMod.autofarmToggleKey.setPressed(true);
+            pendingKeyRelease = 2; // Отпустим через 2 тика
         }
     }
 
@@ -217,6 +255,11 @@ public class DepositManager {
     public static void forceReset() {
         resetState();
         idleCooldown = 0;
+        // Если автофарм был на паузе - включаем
+        if (autofarmPaused) {
+            pressAutofarmKey();
+            autofarmPaused = false;
+        }
     }
 
     private static boolean isInventoryFull(MinecraftClient mc) {
