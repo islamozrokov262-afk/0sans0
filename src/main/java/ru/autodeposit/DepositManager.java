@@ -23,9 +23,10 @@ public class DepositManager {
     private static List<BlockPos> targetChests = new ArrayList<>();
     private static int currentChestIndex = 0;
     
-    // Таймеры для защиты от спама пакетами
+    // Таймеры
     private static int openDelay = 0;
     private static int openTimeout = 0;
+    private static int depositDelay = 0; // Задержка для кликов по слотам
 
     public static void onTick(MinecraftClient mc) {
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
@@ -38,7 +39,6 @@ public class DepositManager {
                     startPos = mc.player.getBlockPos();
                     BlockPos center = new BlockPos(AutoDepositMod.chestX, AutoDepositMod.chestY, AutoDepositMod.chestZ);
                     
-                    // Сканируем радиус 4
                     targetChests = scanForContainers(mc, center, 4);
                     targetChests.sort((a, b) -> Double.compare(mc.player.getBlockPos().getSquaredDistance(a), mc.player.getBlockPos().getSquaredDistance(b)));
 
@@ -60,31 +60,28 @@ public class DepositManager {
                 }
                 BlockPos chestPos = targetChests.get(currentChestIndex);
                 
-                // Если подошли на 3.5 блока (squared distance 12.25)
                 if (mc.player.getBlockPos().getSquaredDistance(chestPos) < 12.0) {
                     cancelBaritone();
                     mc.options.forwardKey.setPressed(false);
                     mc.options.jumpKey.setPressed(false);
                     
-                    openDelay = 2; // Ждем 2 тика, чтобы камера довернулась
-                    openTimeout = 20; // Ждем 1 сек на открытие
+                    openDelay = 2; 
+                    openTimeout = 20; 
                     state = State.OPENING_CHEST;
                 }
                 break;
 
             case OPENING_CHEST:
                 BlockPos cPos = targetChests.get(currentChestIndex);
-                lookAt(mc, Vec3d.ofCenter(cPos)); // Смотрим на сундук
+                lookAt(mc, Vec3d.ofCenter(cPos)); 
                 
                 if (openDelay > 0) {
                     openDelay--;
-                    return; // Ждем, пока повернемся
+                    return; 
                 }
 
                 if (mc.currentScreen == null) {
-                    // ЕСЛИ ЭКРАН ЗАКРЫТ - Делаем клик
                     if (openTimeout == 20) { 
-                        // Кликаем ОДИН раз
                         BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(cPos), Direction.UP, cPos, false);
                         mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
                         mc.player.swingHand(Hand.MAIN_HAND);
@@ -93,43 +90,52 @@ public class DepositManager {
                     openTimeout--;
                     
                     if (openTimeout <= 0) {
-                        // Если не открылось за 1 секунду - идем к следующему
                         skipToNextChest(mc);
                     }
                 } else {
+                    depositDelay = 0; // Сбрасываем таймер кликов
                     state = State.DEPOSITING;
                 }
                 break;
 
             case DEPOSITING:
                 if (mc.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?> screen) {
+                    
+                    // Если еще "кликаем" - ждем
+                    if (depositDelay > 0) {
+                        depositDelay--;
+                        return;
+                    }
+
+                    // Ищем ПЕРВЫЙ слот, который НЕ в избранном и в котором есть предмет
+                    int slotToDeposit = -1;
                     for (int i = 0; i < 36; i++) {
                         if (!AutoDepositMod.favoriteSlots.contains(i)) {
                             ItemStack stack = mc.player.getInventory().getStack(i);
                             if (!stack.isEmpty()) {
-                                int screenSlot = i < 9 ? 54 + i : 27 + (i - 9);
-                                mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, screenSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
+                                slotToDeposit = i;
+                                break;
                             }
                         }
                     }
-                    mc.player.closeHandledScreen();
 
-                    boolean hasLeftoverItems = false;
-                    for (int i = 0; i < 36; i++) {
-                        if (!AutoDepositMod.favoriteSlots.contains(i) && !mc.player.getInventory().getStack(i).isEmpty()) {
-                            hasLeftoverItems = true;
-                            break;
-                        }
-                    }
-
-                    if (hasLeftoverItems && currentChestIndex < targetChests.size() - 1) {
-                        currentChestIndex++;
-                        goToChest(currentChestIndex);
-                        state = State.GO_TO_CHEST;
+                    if (slotToDeposit != -1) {
+                        // Кликаем только по ОДНОМУ слоту
+                        int screenSlot = slotToDeposit < 9 ? 54 + slotToDeposit : 27 + (slotToDeposit - 9);
+                        mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, screenSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
+                        
+                        // Ставим задержку в 2 тика (100 мс), чтобы сервер не спалил флуд
+                        depositDelay = 2; 
                     } else {
+                        // Если не осталось предметов для сдачи, закрываем сундук
+                        mc.player.closeHandledScreen();
                         if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
                         state = State.GO_BACK;
                     }
+                } else {
+                    // Если экран внезапно закрылся (например, кто-то зашел в сундук)
+                    if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
+                    state = State.GO_BACK;
                 }
                 break;
 
