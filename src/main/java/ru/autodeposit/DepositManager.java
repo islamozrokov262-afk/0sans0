@@ -9,18 +9,23 @@ import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class DepositManager {
-    private enum State { IDLE, GO_TO_CHEST, DEPOSITING, GO_BACK }
+    private enum State { IDLE, GO_TO_CHEST, OPENING_CHEST, DEPOSITING, GO_BACK }
     private static State state = State.IDLE;
+    
     private static BlockPos startPos = null;
-
     private static List<BlockPos> targetChests = new ArrayList<>();
     private static int currentChestIndex = 0;
+    
+    // Таймеры для защиты от спама пакетами
+    private static int openDelay = 0;
+    private static int openTimeout = 0;
 
     public static void onTick(MinecraftClient mc) {
         if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
@@ -28,18 +33,17 @@ public class DepositManager {
         switch (state) {
             case IDLE:
                 if (isInventoryFull(mc)) {
-                    if (!AutoDepositMod.hasChest) {
-                        mc.player.sendMessage(net.minecraft.text.Text.literal("§cИнвентарь полон, но зона не отмечена! /autodeposit setchest"), true);
-                        return;
-                    }
+                    if (!AutoDepositMod.hasChest) return;
+                    
                     startPos = mc.player.getBlockPos();
-
                     BlockPos center = new BlockPos(AutoDepositMod.chestX, AutoDepositMod.chestY, AutoDepositMod.chestZ);
-                    targetChests = scanForContainers(mc, center, 10);
+                    
+                    // Сканируем радиус 4
+                    targetChests = scanForContainers(mc, center, 4);
                     targetChests.sort((a, b) -> Double.compare(mc.player.getBlockPos().getSquaredDistance(a), mc.player.getBlockPos().getSquaredDistance(b)));
 
                     if (targetChests.isEmpty()) {
-                        mc.player.sendMessage(net.minecraft.text.Text.literal("§cВ радиусе 10 блоков нет сундуков/бочек!"), true);
+                        mc.player.sendMessage(net.minecraft.text.Text.literal("§cСундуков нет в радиусе 4 блоков!"), true);
                         return;
                     }
 
@@ -55,9 +59,44 @@ public class DepositManager {
                     return;
                 }
                 BlockPos chestPos = targetChests.get(currentChestIndex);
-                if (mc.player.getBlockPos().getSquaredDistance(chestPos) < 9) {
+                
+                // Если подошли на 3.5 блока (squared distance 12.25)
+                if (mc.player.getBlockPos().getSquaredDistance(chestPos) < 12.0) {
                     cancelBaritone();
-                    openChest(mc, chestPos);
+                    mc.options.forwardKey.setPressed(false);
+                    mc.options.jumpKey.setPressed(false);
+                    
+                    openDelay = 2; // Ждем 2 тика, чтобы камера довернулась
+                    openTimeout = 20; // Ждем 1 сек на открытие
+                    state = State.OPENING_CHEST;
+                }
+                break;
+
+            case OPENING_CHEST:
+                BlockPos cPos = targetChests.get(currentChestIndex);
+                lookAt(mc, Vec3d.ofCenter(cPos)); // Смотрим на сундук
+                
+                if (openDelay > 0) {
+                    openDelay--;
+                    return; // Ждем, пока повернемся
+                }
+
+                if (mc.currentScreen == null) {
+                    // ЕСЛИ ЭКРАН ЗАКРЫТ - Делаем клик
+                    if (openTimeout == 20) { 
+                        // Кликаем ОДИН раз
+                        BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(cPos), Direction.UP, cPos, false);
+                        mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
+                        mc.player.swingHand(Hand.MAIN_HAND);
+                    }
+                    
+                    openTimeout--;
+                    
+                    if (openTimeout <= 0) {
+                        // Если не открылось за 1 секунду - идем к следующему
+                        skipToNextChest(mc);
+                    }
+                } else {
                     state = State.DEPOSITING;
                 }
                 break;
@@ -88,17 +127,7 @@ public class DepositManager {
                         goToChest(currentChestIndex);
                         state = State.GO_TO_CHEST;
                     } else {
-                        if (startPos != null) {
-                            setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
-                        }
-                        state = State.GO_BACK;
-                    }
-                } else if (mc.currentScreen == null) {
-                    if (currentChestIndex < targetChests.size() - 1) {
-                        currentChestIndex++;
-                        goToChest(currentChestIndex);
-                        state = State.GO_TO_CHEST;
-                    } else {
+                        if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
                         state = State.GO_BACK;
                     }
                 }
@@ -115,6 +144,29 @@ public class DepositManager {
         }
     }
 
+    private static void skipToNextChest(MinecraftClient mc) {
+        if (currentChestIndex < targetChests.size() - 1) {
+            currentChestIndex++;
+            goToChest(currentChestIndex);
+            state = State.GO_TO_CHEST;
+        } else {
+            if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
+            state = State.GO_BACK;
+        }
+    }
+
+    private static void lookAt(MinecraftClient mc, Vec3d target) {
+        Vec3d eyes = mc.player.getEyePos();
+        double dx = target.x - eyes.x;
+        double dy = target.y - eyes.y;
+        double dz = target.z - eyes.z;
+        double dist = Math.sqrt(dx * dx + dz * dz);
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0f);
+        float pitch = (float) -Math.toDegrees(Math.atan2(dy, dist));
+        mc.player.setYaw(MathHelper.lerp(0.4f, mc.player.getYaw(), yaw));
+        mc.player.setPitch(MathHelper.lerp(0.4f, mc.player.getPitch(), pitch));
+    }
+
     private static void goToChest(int index) {
         BlockPos pos = targetChests.get(index);
         setBaritoneGoal(pos.getX(), pos.getY(), pos.getZ());
@@ -126,8 +178,7 @@ public class DepositManager {
             for (int y = -radius; y <= radius; y++) {
                 for (int z = -radius; z <= radius; z++) {
                     BlockPos pos = center.add(x, y, z);
-                    Block block = mc.world.getBlockState(pos).getBlock();
-                    if (isContainer(block)) {
+                    if (isContainer(mc.world.getBlockState(pos).getBlock())) {
                         found.add(pos);
                     }
                 }
@@ -137,34 +188,21 @@ public class DepositManager {
     }
 
     private static boolean isContainer(Block block) {
-        return block == Blocks.CHEST
-            || block == Blocks.TRAPPED_CHEST
-            || block == Blocks.BARREL
-            || block == Blocks.SHULKER_BOX
-            || block == Blocks.WHITE_SHULKER_BOX || block == Blocks.ORANGE_SHULKER_BOX
-            || block == Blocks.MAGENTA_SHULKER_BOX || block == Blocks.LIGHT_BLUE_SHULKER_BOX
-            || block == Blocks.YELLOW_SHULKER_BOX || block == Blocks.LIME_SHULKER_BOX
-            || block == Blocks.PINK_SHULKER_BOX || block == Blocks.GRAY_SHULKER_BOX
-            || block == Blocks.LIGHT_GRAY_SHULKER_BOX || block == Blocks.CYAN_SHULKER_BOX
-            || block == Blocks.PURPLE_SHULKER_BOX || block == Blocks.BLUE_SHULKER_BOX
-            || block == Blocks.BROWN_SHULKER_BOX || block == Blocks.GREEN_SHULKER_BOX
+        return block == Blocks.CHEST || block == Blocks.TRAPPED_CHEST || block == Blocks.BARREL 
+            || block == Blocks.SHULKER_BOX || block == Blocks.WHITE_SHULKER_BOX || block == Blocks.ORANGE_SHULKER_BOX
+            || block == Blocks.MAGENTA_SHULKER_BOX || block == Blocks.LIGHT_BLUE_SHULKER_BOX || block == Blocks.YELLOW_SHULKER_BOX 
+            || block == Blocks.LIME_SHULKER_BOX || block == Blocks.PINK_SHULKER_BOX || block == Blocks.GRAY_SHULKER_BOX
+            || block == Blocks.LIGHT_GRAY_SHULKER_BOX || block == Blocks.CYAN_SHULKER_BOX || block == Blocks.PURPLE_SHULKER_BOX 
+            || block == Blocks.BLUE_SHULKER_BOX || block == Blocks.BROWN_SHULKER_BOX || block == Blocks.GREEN_SHULKER_BOX
             || block == Blocks.RED_SHULKER_BOX || block == Blocks.BLACK_SHULKER_BOX;
     }
 
     private static boolean isInventoryFull(MinecraftClient mc) {
         int emptySlots = 0;
         for (int i = 0; i < 36; i++) {
-            if (mc.player.getInventory().getStack(i).isEmpty()) {
-                emptySlots++;
-            }
+            if (mc.player.getInventory().getStack(i).isEmpty()) emptySlots++;
         }
         return emptySlots <= 3;
-    }
-
-    private static void openChest(MinecraftClient mc, BlockPos pos) {
-        BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(pos), Direction.UP, pos, false);
-        mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
-        mc.player.swingHand(Hand.MAIN_HAND);
     }
 
     private static void setBaritoneGoal(int x, int y, int z) {
@@ -176,9 +214,7 @@ public class DepositManager {
             Class<?> goalBlockClass = Class.forName("baritone.api.pathing.goals.GoalBlock");
             Object goal = goalBlockClass.getConstructor(int.class, int.class, int.class).newInstance(x, y, z);
             customGoalProcess.getClass().getMethod("setGoalAndPath", Class.forName("baritone.api.pathing.goals.Goal")).invoke(customGoalProcess, goal);
-        } catch (Exception e) {
-            MinecraftClient.getInstance().player.sendMessage(net.minecraft.text.Text.literal("§cБаритон не найден!"), true);
-        }
+        } catch (Exception ignored) {}
     }
 
     private static void cancelBaritone() {
