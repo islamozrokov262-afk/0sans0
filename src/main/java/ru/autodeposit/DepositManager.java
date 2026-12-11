@@ -3,8 +3,6 @@ package ru.autodeposit;
 import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.option.KeyBinding;
-import net.minecraft.client.util.InputUtil;
 import net.minecraft.item.ItemStack;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.Hand;
@@ -41,6 +39,19 @@ public class DepositManager {
             resetState();
             return;
         }
+
+        // Если мы не в IDLE, замораживаем ввод от автофарма (Вариант 4)
+        if (state != State.IDLE) {
+            mc.player.input.movementForward = 0;
+            mc.player.input.movementSideways = 0;
+            mc.player.input.jumping = false;
+            mc.player.input.sneaking = false;
+        }
+
+        // Проверяем, не нажал ли пользователь кнопку автофарма (через миксин)
+        if (AutoDepositMod.autofarmKeyWasPressed) {
+            AutoDepositMod.autofarmKeyWasPressed = false; // Сбрасываем флаг
+        }
         
         if (idleCooldown > 0) {
             idleCooldown--;
@@ -52,7 +63,7 @@ public class DepositManager {
                 case IDLE:
                     if (isInventoryFull(mc)) {
                         if (!AutoDepositMod.hasChest) {
-                            mc.player.sendMessage(net.minecraft.text.Text.literal("§cСундук не отмечен! /autodeposit setchest"), true);
+                            mc.player.sendMessage(net.minecraft.text.Text.literal("§cСундук не отмечен!"), true);
                             idleCooldown = 200;
                             return;
                         }
@@ -64,16 +75,15 @@ public class DepositManager {
                         targetChests.sort((a, b) -> Double.compare(mc.player.getBlockPos().getSquaredDistance(a), mc.player.getBlockPos().getSquaredDistance(b)));
 
                         if (targetChests.isEmpty()) {
-                            mc.player.sendMessage(net.minecraft.text.Text.literal("§cСундуков нет в радиусе 4 блоков!"), true);
+                            mc.player.sendMessage(net.minecraft.text.Text.literal("§cСундуков нет в радиусе 4!"), true);
                             idleCooldown = 200;
                             return;
                         }
 
-                        // ВЫКЛЮЧАЕМ АВТОФАРМ
+                        // Нажимаем кнопку автофарма (Выключить)
                         pressAutofarmKey();
                         autofarmPaused = true;
                         
-                        mc.player.sendMessage(net.minecraft.text.Text.literal("§aНайдено сундуков: " + targetChests.size() + ". Автофарм на паузе."), true);
                         currentChestIndex = 0;
                         walkTimeout = 0;
                         goToChest(currentChestIndex);
@@ -82,11 +92,6 @@ public class DepositManager {
                     break;
 
                 case GO_TO_CHEST:
-                    // Форсируем отпускание клавиш движения, чтобы автофарм не мешал
-                    mc.options.forwardKey.setPressed(false);
-                    mc.options.jumpKey.setPressed(false);
-                    mc.options.sprintKey.setPressed(false);
-                    
                     if (targetChests.isEmpty()) {
                         state = State.GO_BACK;
                         return;
@@ -95,7 +100,6 @@ public class DepositManager {
                     
                     walkTimeout++;
                     if (walkTimeout > 200) {
-                        mc.player.sendMessage(net.minecraft.text.Text.literal("§cНе могу дойти до сундука. Пропускаю."), true);
                         cancelBaritone();
                         skipToNextChest(mc);
                         return;
@@ -152,7 +156,6 @@ public class DepositManager {
                         }
                         
                         if (isChestFull) {
-                            mc.player.sendMessage(net.minecraft.text.Text.literal("§eСундук полон! Ищу следующий..."), true);
                             skipToNextChest(mc);
                             return;
                         }
@@ -175,11 +178,8 @@ public class DepositManager {
 
                         if (slotToDeposit != -1) {
                             int screenSlot = slotToDeposit < 9 ? chestSize + 27 + slotToDeposit : chestSize + (slotToDeposit - 9);
-                            
                             mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, screenSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
-                            
                             depositDelay = 3; 
-                            stallTicks = 0;
                         } else {
                             mc.player.closeHandledScreen();
                             if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
@@ -195,16 +195,11 @@ public class DepositManager {
                     break;
 
                 case GO_BACK:
-                    mc.options.forwardKey.setPressed(false);
-                    mc.options.jumpKey.setPressed(false);
-                    mc.options.sprintKey.setPressed(false);
-                    
                     backTimeout++;
                     if (startPos != null && mc.player.getBlockPos().getSquaredDistance(startPos) < 4) {
                         cancelBaritone();
-                        // ВКЛЮЧАЕМ АВТОФАРМ ОБРАТНО
                         if (autofarmPaused) {
-                            pressAutofarmKey();
+                            pressAutofarmKey(); // Включаем автофарм обратно
                             autofarmPaused = false;
                         }
                         resetState();
@@ -223,132 +218,14 @@ public class DepositManager {
         }
     }
     
-    // ИСПРАВЛЕННЫЙ МЕТОД: Симулирует РЕАЛЬНОЕ нажатие кнопки
+    // Имитация реального нажатия клавиши
     private static void pressAutofarmKey() {
         if (AutoDepositMod.autofarmToggleKey != null) {
-            InputUtil.Key key = AutoDepositMod.autofarmToggleKey.getDefaultKey();
-            // Метод onKeyPressed напрямую посылает ивент, что кнопка нажата
-            KeyBinding.onKeyPressed(key);
+            // Вызываем onKeyPressed для ванильных биндов
+            net.minecraft.client.option.KeyBinding.onKeyPressed(AutoDepositMod.autofarmToggleKey.getDefaultKey());
         }
     }
 
-    public static void resetState() {
-        state = State.IDLE;
-        startPos = null;
-        if (targetChests != null) targetChests.clear();
-        currentChestIndex = 0;
-        openDelay = 0;
-        openTimeout = 0;
-        depositDelay = 0;
-        stallTicks = 0;
-        backTimeout = 0;
-        walkTimeout = 0;
-    }
-
-    public static void forceReset() {
-        resetState();
-        idleCooldown = 0;
-        if (autofarmPaused) {
-            pressAutofarmKey();
-            autofarmPaused = false;
-        }
-    }
-
-    private static boolean isInventoryFull(MinecraftClient mc) {
-        int emptySlots = 0;
-        for (int i = 0; i < 36; i++) {
-            if (mc.player.getInventory().getStack(i).isEmpty()) emptySlots++;
-        }
-        
-        if (emptySlots <= 3) {
-            for (int i = 0; i < 36; i++) {
-                if (!AutoDepositMod.favoriteSlots.contains(i) && !mc.player.getInventory().getStack(i).isEmpty()) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static void skipToNextChest(MinecraftClient mc) {
-        if (mc.currentScreen != null) mc.player.closeHandledScreen();
-        
-        if (currentChestIndex < targetChests.size() - 1) {
-            currentChestIndex++;
-            mc.player.sendMessage(net.minecraft.text.Text.literal("§eИду к следующему сундуку (" + (currentChestIndex + 1) + "/" + targetChests.size() + ")..."), true);
-            walkTimeout = 0;
-            goToChest(currentChestIndex);
-            state = State.GO_TO_CHEST;
-        } else {
-            mc.player.sendMessage(net.minecraft.text.Text.literal("§cВсе сундуки полны. Отдыхаю 10 секунд..."), true);
-            idleCooldown = 200;
-            if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
-            backTimeout = 0;
-            state = State.GO_BACK;
-        }
-    }
-
-    private static void lookAt(MinecraftClient mc, Vec3d target) {
-        Vec3d eyes = mc.player.getEyePos();
-        double dx = target.x - eyes.x;
-        double dy = target.y - eyes.y;
-        double dz = target.z - eyes.z;
-        double dist = Math.sqrt(dx * dx + dz * dz);
-        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0f);
-        float pitch = (float) -Math.toDegrees(Math.atan2(dy, dist));
-        mc.player.setYaw(MathHelper.lerp(0.4f, mc.player.getYaw(), yaw));
-        mc.player.setPitch(MathHelper.lerp(0.4f, mc.player.getPitch(), pitch));
-    }
-
-    private static void goToChest(int index) {
-        BlockPos pos = targetChests.get(index);
-        setBaritoneGoal(pos.getX(), pos.getY(), pos.getZ());
-    }
-
-    private static List<BlockPos> scanForContainers(MinecraftClient mc, BlockPos center, int radius) {
-        List<BlockPos> found = new ArrayList<>();
-        for (int x = -radius; x <= radius; x++) {
-            for (int y = -radius; y <= radius; y++) {
-                for (int z = -radius; z <= radius; z++) {
-                    BlockPos pos = center.add(x, y, z);
-                    if (isContainer(mc.world.getBlockState(pos).getBlock())) {
-                        found.add(pos);
-                    }
-                }
-            }
-        }
-        return found;
-    }
-
-    private static boolean isContainer(Block block) {
-        return block == Blocks.CHEST || block == Blocks.TRAPPED_CHEST || block == Blocks.BARREL 
-            || block == Blocks.SHULKER_BOX || block == Blocks.WHITE_SHULKER_BOX || block == Blocks.ORANGE_SHULKER_BOX
-            || block == Blocks.MAGENTA_SHULKER_BOX || block == Blocks.LIGHT_BLUE_SHULKER_BOX || block == Blocks.YELLOW_SHULKER_BOX 
-            || block == Blocks.LIME_SHULKER_BOX || block == Blocks.PINK_SHULKER_BOX || block == Blocks.GRAY_SHULKER_BOX
-            || block == Blocks.LIGHT_GRAY_SHULKER_BOX || block == Blocks.CYAN_SHULKER_BOX || block == Blocks.PURPLE_SHULKER_BOX 
-            || block == Blocks.BLUE_SHULKER_BOX || block == Blocks.BROWN_SHULKER_BOX || block == Blocks.GREEN_SHULKER_BOX
-            || block == Blocks.RED_SHULKER_BOX || block == Blocks.BLACK_SHULKER_BOX;
-    }
-
-    private static void setBaritoneGoal(int x, int y, int z) {
-        try {
-            Class<?> apiClass = Class.forName("baritone.api.BaritoneAPI");
-            Object provider = apiClass.getMethod("getProvider").invoke(null);
-            Object primary = provider.getClass().getMethod("getPrimaryBaritone").invoke(provider);
-            Object customGoalProcess = primary.getClass().getMethod("getCustomGoalProcess").invoke(primary);
-            Class<?> goalBlockClass = Class.forName("baritone.api.pathing.goals.GoalBlock");
-            Object goal = goalBlockClass.getConstructor(int.class, int.class, int.class).newInstance(x, y, z);
-            customGoalProcess.getClass().getMethod("setGoalAndPath", Class.forName("baritone.api.pathing.goals.Goal")).invoke(customGoalProcess, goal);
-        } catch (Exception ignored) {}
-    }
-
-    private static void cancelBaritone() {
-        try {
-            Class<?> apiClass = Class.forName("baritone.api.BaritoneAPI");
-            Object provider = apiClass.getMethod("getProvider").invoke(null);
-            Object primary = provider.getClass().getMethod("getPrimaryBaritone").invoke(provider);
-            Object pathing = primary.getClass().getMethod("getPathingBehavior").invoke(primary);
-            pathing.getClass().getMethod("cancelEverything").invoke(pathing);
-        } catch (Exception ignored) {}
-    }
+    // ... (Остальные методы: resetState, forceReset, isInventoryFull, skipToNextChest, lookAt, goToChest, scanForContainers, isContainer, setBaritoneGoal, cancelBaritone - оставляем как в прошлом файле)
+    // Вставь их сюда (они не изменились).
 }
