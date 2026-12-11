@@ -3,6 +3,8 @@ package ru.autodeposit;
 import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.util.InputUtil;
 import net.minecraft.item.ItemStack;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.Hand;
@@ -32,22 +34,12 @@ public class DepositManager {
     private static int backTimeout = 0;
     private static int walkTimeout = 0;
     
-    // Для паузы автофарма
-    private static int pendingKeyRelease = 0;
     private static boolean autofarmPaused = false;
 
     public static void onTick(MinecraftClient mc) {
         if (mc.player == null || mc.world == null || mc.interactionManager == null) {
             resetState();
             return;
-        }
-        
-        // Отпускаем кнопку через 2 тика после нажатия
-        if (pendingKeyRelease > 0) {
-            pendingKeyRelease--;
-            if (pendingKeyRelease == 0 && AutoDepositMod.autofarmToggleKey != null) {
-                AutoDepositMod.autofarmToggleKey.setPressed(false);
-            }
         }
         
         if (idleCooldown > 0) {
@@ -77,7 +69,7 @@ public class DepositManager {
                             return;
                         }
 
-                        // ВЫКЛЮЧАЕМ АВТОФАРМ (нажимаем кнопку)
+                        // ВЫКЛЮЧАЕМ АВТОФАРМ
                         pressAutofarmKey();
                         autofarmPaused = true;
                         
@@ -151,7 +143,6 @@ public class DepositManager {
                         
                         int chestSize = screen.getScreenHandler().slots.size() - 36;
                         
-                        // Мгновенная проверка заполненности сундука
                         boolean isChestFull = true;
                         for (int i = 0; i < chestSize; i++) {
                             if (screen.getScreenHandler().slots.get(i).getStack().isEmpty()) {
@@ -190,7 +181,6 @@ public class DepositManager {
                             depositDelay = 3; 
                             stallTicks = 0;
                         } else {
-                            // ВСЁ СГРУЖЕНО - идем обратно
                             mc.player.closeHandledScreen();
                             if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
                             backTimeout = 0;
@@ -205,7 +195,6 @@ public class DepositManager {
                     break;
 
                 case GO_BACK:
-                    // Форсируем отпускание клавиш во время возврата
                     mc.options.forwardKey.setPressed(false);
                     mc.options.jumpKey.setPressed(false);
                     mc.options.sprintKey.setPressed(false);
@@ -214,14 +203,17 @@ public class DepositManager {
                     if (startPos != null && mc.player.getBlockPos().getSquaredDistance(startPos) < 4) {
                         cancelBaritone();
                         // ВКЛЮЧАЕМ АВТОФАРМ ОБРАТНО
-                        pressAutofarmKey();
-                        autofarmPaused = false;
+                        if (autofarmPaused) {
+                            pressAutofarmKey();
+                            autofarmPaused = false;
+                        }
                         resetState();
                     } else if (backTimeout > 200) {
                         cancelBaritone();
-                        // ВКЛЮЧАЕМ АВТОФАРМ ОБРАТНО
-                        pressAutofarmKey();
-                        autofarmPaused = false;
+                        if (autofarmPaused) {
+                            pressAutofarmKey();
+                            autofarmPaused = false;
+                        }
                         resetState();
                     }
                     break;
@@ -231,11 +223,12 @@ public class DepositManager {
         }
     }
     
-    // Нажимает кнопку автофарма (симулирует)
+    // ИСПРАВЛЕННЫЙ МЕТОД: Симулирует РЕАЛЬНОЕ нажатие кнопки
     private static void pressAutofarmKey() {
         if (AutoDepositMod.autofarmToggleKey != null) {
-            AutoDepositMod.autofarmToggleKey.setPressed(true);
-            pendingKeyRelease = 2; // Отпустим через 2 тика
+            InputUtil.Key key = AutoDepositMod.autofarmToggleKey.getDefaultKey();
+            // Метод onKeyPressed напрямую посылает ивент, что кнопка нажата
+            KeyBinding.onKeyPressed(key);
         }
     }
 
@@ -255,7 +248,6 @@ public class DepositManager {
     public static void forceReset() {
         resetState();
         idleCooldown = 0;
-        // Если автофарм был на паузе - включаем
         if (autofarmPaused) {
             pressAutofarmKey();
             autofarmPaused = false;
