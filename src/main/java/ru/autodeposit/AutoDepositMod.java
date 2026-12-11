@@ -20,20 +20,20 @@ public class AutoDepositMod implements ClientModInitializer {
     public static int chestX, chestY, chestZ;
     public static boolean hasChest = false;
     
-    // Кнопка для паузы автофарма (по умолчанию не назначена)
     public static KeyBinding autofarmToggleKey;
+    public static boolean autofarmKeyWasPressed = false; // Флаг для миксина
 
     @Override
     public void onInitializeClient() {
-        // Регистрируем клавишу для управления автофармом
         autofarmToggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.autodeposit.autofarm_toggle",
                 InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_UNKNOWN, // По умолчанию не назначена
+                GLFW.GLFW_KEY_UNKNOWN,
                 "category.autodeposit"
         ));
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+            // ... (остальные команды: toggle, setchest, fav, reset - оставляем как было)
             dispatcher.register(ClientCommandManager.literal("autodeposit")
                 .then(ClientCommandManager.literal("toggle").executes(context -> {
                     enabled = !enabled;
