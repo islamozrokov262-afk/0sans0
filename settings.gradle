@@ -1,14 +1,28 @@
 pluginManagement {
     repositories {
-        maven { url = uri("https://maven-central-eu.storage-download.googleapis.com/maven2/") } // Зеркало
+        // 1. Официальный репозиторий Fabric (обязательно для fabric-loom)
+        maven {
+            name = 'Fabric'
+            url = 'https://maven.fabricmc.net/'
+        }
+        
+        // 2. Зеркало Google (можно оставить, оно не помешает)
+        maven {
+            url = uri("https://maven-central-eu.storage-download.googleapis.com/maven2/")
+        }
+        
+        // 3. Стандартные репозитории Gradle
         gradlePluginPortal()
         mavenCentral()
     }
 }
 
+// Блок dependencyResolutionManagement можно оставить без изменений, 
+// но для надёжности лучше также добавить Fabric Maven и туда:
 dependencyResolutionManagement {
     repositories {
-        maven { url = uri("https://maven-central-eu.storage-download.googleapis.com/maven2/") } // Зеркало
+        maven { url = 'https://maven.fabricmc.net/' }
+        maven { url = uri("https://maven-central-eu.storage-download.googleapis.com/maven2/") }
         mavenCentral()
     }
 }
