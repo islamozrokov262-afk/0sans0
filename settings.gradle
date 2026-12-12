@@ -1,13 +1,14 @@
 pluginManagement {
-	repositories {
-		maven {
-			name = 'Fabric'
-			url = 'https://maven.fabricmc.net/'
-		}
-		mavenCentral()
-		gradlePluginPortal()
-	}
+    repositories {
+        maven { url = uri("https://maven-central-eu.storage-download.googleapis.com/maven2/") } // Зеркало
+        gradlePluginPortal()
+        mavenCentral()
+    }
 }
 
-// Should match your modid
-rootProject.name = 'template-mod'
+dependencyResolutionManagement {
+    repositories {
+        maven { url = uri("https://maven-central-eu.storage-download.googleapis.com/maven2/") } // Зеркало
+        mavenCentral()
+    }
+}
