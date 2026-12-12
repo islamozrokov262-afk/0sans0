@@ -12,6 +12,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
@@ -38,15 +39,6 @@ public class DepositManager {
         if (mc.player == null || mc.world == null || mc.interactionManager == null) {
             resetState();
             return;
-        }
-
-        // Заморозка ввода от автофарма (1.21.4 использует PlayerInput)
-        if (state != State.IDLE) {
-            mc.player.input.movementForward = 0;
-            mc.player.input.movementSideways = 0;
-            // Оставляем только спринт, чтобы не сбивать ходьбу Баритона
-            boolean sprint = mc.player.input.playerInput.sprint();
-            mc.player.input.playerInput = new PlayerInput(false, false, false, false, false, false, sprint);
         }
 
         if (idleCooldown > 0) {
@@ -76,7 +68,8 @@ public class DepositManager {
                             return;
                         }
 
-                        pressAutoFarmKey();
+                        // Пытаемся выключить автофарм Delta
+                        disableDeltaAutoFarm(mc);
                         autofarmPaused = true;
 
                         mc.player.sendMessage(net.minecraft.text.Text.literal("§aНайдено сундуков: " + targetChests.size()), true);
@@ -95,7 +88,6 @@ public class DepositManager {
                     BlockPos chestPos = targetChests.get(currentChestIndex);
 
                     walkTimeout++;
-                    // Увеличили таймаут до 600 тиков (30 секунд), чтобы Баритон успел дойти
                     if (walkTimeout > 600) {
                         mc.player.sendMessage(net.minecraft.text.Text.literal("§eНе смог дойти до сундука. Пропускаю."), true);
                         cancelBaritone();
@@ -103,7 +95,6 @@ public class DepositManager {
                         return;
                     }
 
-                    // Увеличили дистанцию до 20.0 (около 4.4 блоков), так как Баритон GoalNear останавливается в 2 блоках
                     if (mc.player.getBlockPos().getSquaredDistance(chestPos) < 20.0) {
                         cancelBaritone();
                         openDelay = 2;
@@ -124,7 +115,6 @@ public class DepositManager {
 
                     if (mc.currentScreen == null) {
                         if (openTimeout == 20) {
-                            // Проверяем, куда реально смотрит игрок (вместо хардкода Direction.UP)
                             if (mc.crosshairTarget instanceof BlockHitResult bhr && bhr.getBlockPos().equals(cPos)) {
                                 mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, bhr);
                                 mc.player.swingHand(Hand.MAIN_HAND);
@@ -132,7 +122,6 @@ public class DepositManager {
                         }
 
                         openTimeout--;
-                        // Даем 5 тиков (0.25 сек) после клика, чтобы экран успел открыться
                         if (openTimeout <= -5) {
                             skipToNextChest(mc);
                         }
@@ -179,7 +168,7 @@ public class DepositManager {
                         if (slotToDeposit != -1) {
                             int screenSlot = slotToDeposit < 9 ? chestSize + 27 + slotToDeposit : chestSize + (slotToDeposit - 9);
                             mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, screenSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
-                            depositDelay = 5; // Увеличили до 5 тиков, чтобы анти-чит не спалил спам
+                            depositDelay = 5;
                         } else {
                             mc.player.closeHandledScreen();
                             if (startPos != null) setBaritoneGoal(startPos.getX(), startPos.getY(), startPos.getZ());
@@ -199,14 +188,14 @@ public class DepositManager {
                     if (startPos != null && mc.player.getBlockPos().getSquaredDistance(startPos) < 4) {
                         cancelBaritone();
                         if (autofarmPaused) {
-                            pressAutoFarmKey();
+                            enableDeltaAutoFarm(mc); // Включаем обратно
                             autofarmPaused = false;
                         }
                         resetState();
-                    } else if (backTimeout > 300) { // Увеличили таймаут возврата
+                    } else if (backTimeout > 300) {
                         cancelBaritone();
                         if (autofarmPaused) {
-                            pressAutoFarmKey();
+                            enableDeltaAutoFarm(mc); // Включаем обратно
                             autofarmPaused = false;
                         }
                         resetState();
@@ -218,26 +207,119 @@ public class DepositManager {
         }
     }
 
-    private static void pressAutoFarmKey() {
-        if (AutoDepositMod.autofarmToggleKey != null) {
-            int keyCode = AutoDepositMod.autofarmToggleKey.getDefaultKey().getCode();
-            if (keyCode == -1) return; // Если кнопка не назначена
-            
+    /**
+     * Каскадная попытка выключить автофарм Delta.
+     * Пробует рефлексию -> команду в чат -> симуляцию клавиши.
+     */
+    private static void disableDeltaAutoFarm(MinecraftClient mc) {
+        mc.player.sendMessage(net.minecraft.text.Text.literal("§e[AD] Пытаюсь выключить автофарм Delta..."), false);
+
+        // Стратегия 1: Прямая рефлексия (самая надежная, если сработает)
+        boolean reflectionSuccess = false;
+        String[] moduleManagerClasses = {
+                "com.delta.Delta", "com.delta.Client", "com.delta.DeltaClient",
+                "com.delta.module.ModuleManager", "com.delta.modules.ModuleManager"
+        };
+        String[] autoFarmNames = {"AutoFarm", "AutoFarmModule", "AncientFarmer"};
+
+        for (String className : moduleManagerClasses) {
             try {
-                // Симулируем сырое GLFW-событие через рефлексию метода onKey класса Keyboard
-                Method onKey = net.minecraft.client.Keyboard.class.getDeclaredMethod("onKey", long.class, int.class, int.class, int.class, int.class);
-                onKey.setAccessible(true);
-                long window = MinecraftClient.getInstance().getWindow().getHandle();
-                
-                // Нажатие (GLFW_PRESS = 1)
-                onKey.invoke(MinecraftClient.getInstance().keyboard, window, keyCode, 0, 1, 0);
-                // Отпускание (GLFW_RELEASE = 0)
-                onKey.invoke(MinecraftClient.getInstance().keyboard, window, keyCode, 0, 0, 0);
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
+                Class<?> clazz = Class.forName(className);
+                Object instance = null;
+                try {
+                    Field instanceField = clazz.getDeclaredField("INSTANCE");
+                    instanceField.setAccessible(true);
+                    instance = instanceField.get(null);
+                } catch (NoSuchFieldException e) {
+                    try {
+                        Method getInstance = clazz.getMethod("getInstance");
+                        instance = getInstance.invoke(null);
+                    } catch (Exception ignored) {}
+                }
+                if (instance == null) continue;
+
+                for (String modName : autoFarmNames) {
+                    try {
+                        Field moduleField = clazz.getDeclaredField(modName);
+                        moduleField.setAccessible(true);
+                        Object module = moduleField.get(instance);
+
+                        Method setEnabled = module.getClass().getMethod("setEnabled", boolean.class);
+                        setEnabled.invoke(module, false);
+                        mc.player.sendMessage(net.minecraft.text.Text.literal("§a[AD] Delta: модуль " + modName + " выключен через рефлексию!"), false);
+                        reflectionSuccess = true;
+                        break;
+                    } catch (Exception ignored) {}
+                }
+                if (reflectionSuccess) break;
+            } catch (Exception ignored) {}
+        }
+
+        // Стратегия 2: Отправка команды в чат (работает в большинстве читов)
+        if (!reflectionSuccess) {
+            mc.player.sendMessage(net.minecraft.text.Text.literal("§e[AD] Рефлексия не сработала, пробую команду в чат..."), false);
+            // Важно: отправляем команду от имени игрока, чит ее перехватит
+            mc.player.networkHandler.sendChatCommand("toggle AutoFarm");
+        }
+        // Примечание: стратегия с симуляцией клавиши (Keyboard.onKey) здесь НЕ используется,
+        // так как для Delta она, скорее всего, бесполезна. Если команда не сработает,
+        // в чате будет видно, и мы сможем подобрать точное имя команды.
+    }
+
+    /**
+     * Включает автофарм Delta обратно.
+     */
+    private static void enableDeltaAutoFarm(MinecraftClient mc) {
+        // Пробуем ту же рефлексию, но с setEnabled(true)
+        boolean reflectionSuccess = false;
+        String[] moduleManagerClasses = {
+                "com.delta.Delta", "com.delta.Client", "com.delta.DeltaClient",
+                "com.delta.module.ModuleManager", "com.delta.modules.ModuleManager"
+        };
+        String[] autoFarmNames = {"AutoFarm", "AutoFarmModule", "AncientFarmer"};
+
+        for (String className : moduleManagerClasses) {
+            try {
+                Class<?> clazz = Class.forName(className);
+                Object instance = null;
+                try {
+                    Field instanceField = clazz.getDeclaredField("INSTANCE");
+                    instanceField.setAccessible(true);
+                    instance = instanceField.get(null);
+                } catch (NoSuchFieldException e) {
+                    try {
+                        Method getInstance = clazz.getMethod("getInstance");
+                        instance = getInstance.invoke(null);
+                    } catch (Exception ignored) {}
+                }
+                if (instance == null) continue;
+
+                for (String modName : autoFarmNames) {
+                    try {
+                        Field moduleField = clazz.getDeclaredField(modName);
+                        moduleField.setAccessible(true);
+                        Object module = moduleField.get(instance);
+
+                        Method setEnabled = module.getClass().getMethod("setEnabled", boolean.class);
+                        setEnabled.invoke(module, true);
+                        mc.player.sendMessage(net.minecraft.text.Text.literal("§a[AD] Delta: модуль " + modName + " включен обратно!"), false);
+                        reflectionSuccess = true;
+                        break;
+                    } catch (Exception ignored) {}
+                }
+                if (reflectionSuccess) break;
+            } catch (Exception ignored) {}
+        }
+
+        if (!reflectionSuccess) {
+            mc.player.sendMessage(net.minecraft.text.Text.literal("§e[AD] Включаю автофарм командой в чат..."), false);
+            mc.player.networkHandler.sendChatCommand("toggle AutoFarm");
         }
     }
+
+    // ... (остальные методы: resetState, forceReset, isInventoryFull, skipToNextChest, lookAt, goToChest, scanForContainers, isContainer, setBaritoneGoal, cancelBaritone)
+    // Они остаются БЕЗ ИЗМЕНЕНИЙ, как в предыдущем полном коде.
+    // Вставляю их ниже, чтобы файл был целостным.
 
     public static void resetState() {
         state = State.IDLE;
@@ -255,7 +337,7 @@ public class DepositManager {
         resetState();
         idleCooldown = 0;
         if (autofarmPaused) {
-            pressAutoFarmKey();
+            enableDeltaAutoFarm(MinecraftClient.getInstance());
             autofarmPaused = false;
         }
     }
@@ -343,9 +425,7 @@ public class DepositManager {
             Object primary = provider.getClass().getMethod("getPrimaryBaritone").invoke(provider);
             Object customGoalProcess = primary.getClass().getMethod("getCustomGoalProcess").invoke(primary);
             
-            // ИСПОЛЬЗУЕМ GoalNear ВМЕСТО GoalBlock!
             Class<?> goalNearClass = Class.forName("baritone.api.pathing.goals.GoalNear");
-            // Подойти на дистанцию 2 блока
             Object goal = goalNearClass.getConstructor(int.class, int.class, int.class, int.class)
                                          .newInstance(x, y, z, 2);
                                          
